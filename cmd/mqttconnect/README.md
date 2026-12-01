@@ -97,6 +97,25 @@ build/mqttconnect -v 5 -id t5          # prints the CONNACK properties the broke
 build/mqttconnect -v 5                 # no -id: the broker assigns one
 ```
 
+With `-v 5` the tool prints each CONNACK property the broker sent, such as `session_expiry`,
+`receive_max` and `max_qos`. It never prints Authentication Data. A property the broker left out
+takes its spec default.
+
+The `in effect:` line below it gives the session expiry and keepalive that apply to the
+connection, in seconds, and where each came from:
+
+```text
+12:56:00.615   CONNACK properties: session_expiry=60 receive_max=1024
+12:56:00.615   in effect: session_expiry=60 (server, requested 300) keepalive=60 (requested, accepted)
+```
+
+- `(requested, accepted)`: the broker didn't send the property, so the client's value applies:
+  `-session-expiry` (0 when not given) or `-keepalive`.
+- `(server, requested N)`: the broker sent its own value, which replaces the client's `N`.
+
+`session_expiry=0` means the broker drops the session when the connection closes, and
+`keepalive=0` means keepalive is off.
+
 ### Credentials
 
 ```sh
