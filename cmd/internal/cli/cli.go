@@ -341,6 +341,7 @@ func NewSession(f *ConnFlags, h mqttclient.Handlers) (*Session, error) {
 			Logf("  connected to %s client_id=%q", opts.Servers[c.ServerIndex()].Address, c.ClientID())
 			if p := ack.Properties; p != nil {
 				Logf("  CONNACK properties:%s", ConnackProps(p))
+				Logf("  in effect:%s", Negotiated(&opts.Servers[c.ServerIndex()], p))
 			}
 			s.upOnce.Do(func() { close(s.up) })
 		}
@@ -504,6 +505,7 @@ func (s *Session) Connect(ctx context.Context) (mqttclient.ConnAck, error) {
 	Logf("connected in %v client_id=%q session_present=%v", Since(start), s.C.ClientID(), ack.SessionPresent)
 	if p := ack.Properties; p != nil {
 		Logf("  CONNACK properties:%s", ConnackProps(p))
+		Logf("  in effect:%s", Negotiated(&s.servers[s.C.ServerIndex()], p))
 	}
 	return ack, nil
 }
@@ -573,15 +575,15 @@ func (s *Session) Disconnect(reason byte) error {
 	return nil
 }
 
-// ConnackProps lists the MQTT 5 CONNACK properties the server sent.
-// Absent properties keep their spec defaults and are not shown.
+// ConnackProps lists the MQTT 5 CONNACK properties the server sent, in the
+// order of the spec (MQTT 5.0 section 3.2.2.3). Absent properties keep their
+// spec defaults and are not shown; an absent session_expiry means the server
+// accepted the client's Session Expiry Interval. Authentication Data is never
+// shown, since it may hold a credential.
 func ConnackProps(p *mqttclient.Properties) string {
 	var b strings.Builder
-	if p.AssignedClientID != "" {
-		fmt.Fprintf(&b, " assigned_id=%q", p.AssignedClientID)
-	}
-	if p.ServerKeepAliveFlag {
-		fmt.Fprintf(&b, " server_keepalive=%d", p.ServerKeepAlive)
+	if p.SessionExpiryIntervalFlag {
+		fmt.Fprintf(&b, " session_expiry=%d", p.SessionExpiryInterval)
 	}
 	if p.ReceiveMaximum != 0 {
 		fmt.Fprintf(&b, " receive_max=%d", p.ReceiveMaximum)
@@ -595,16 +597,65 @@ func ConnackProps(p *mqttclient.Properties) string {
 	if p.MaximumPacketSize != 0 {
 		fmt.Fprintf(&b, " max_packet=%d", p.MaximumPacketSize)
 	}
+	if p.AssignedClientID != "" {
+		fmt.Fprintf(&b, " assigned_id=%q", p.AssignedClientID)
+	}
 	if p.TopicAliasMaximum != 0 {
 		fmt.Fprintf(&b, " topic_alias_max=%d", p.TopicAliasMaximum)
 	}
 	if p.ReasonString != "" {
 		fmt.Fprintf(&b, " reason_string=%q", p.ReasonString)
 	}
+	for _, u := range p.User {
+		fmt.Fprintf(&b, " user[%q]=%q", u.Key, u.Val)
+	}
+	if p.WildcardSubAvailableFlag {
+		fmt.Fprintf(&b, " wildcard_sub_available=%d", p.WildcardSubAvailable)
+	}
+	if p.SubIDAvailableFlag {
+		fmt.Fprintf(&b, " sub_id_available=%d", p.SubIDAvailable)
+	}
+	if p.SharedSubAvailableFlag {
+		fmt.Fprintf(&b, " shared_sub_available=%d", p.SharedSubAvailable)
+	}
+	if p.ServerKeepAliveFlag {
+		fmt.Fprintf(&b, " server_keepalive=%d", p.ServerKeepAlive)
+	}
+	if p.ResponseInfo != "" {
+		fmt.Fprintf(&b, " response_info=%q", p.ResponseInfo)
+	}
+	if p.ServerReference != "" {
+		fmt.Fprintf(&b, " server_reference=%q", p.ServerReference)
+	}
+	if p.AuthenticationMethod != "" {
+		fmt.Fprintf(&b, " auth_method=%q", p.AuthenticationMethod)
+	}
 	if b.Len() == 0 {
 		return " (none)"
 	}
 	return b.String()
+}
+
+// Negotiated gives the session expiry and keepalive in effect after an MQTT 5
+// CONNACK p from srv, in seconds, and where each came from. The server's value
+// applies when the CONNACK carries one; otherwise the server accepted what srv
+// requested. A Session Expiry Interval absent from CONNECT requests 0, and a
+// keepalive of 0 means keepalive is off.
+func Negotiated(srv *mqttclient.Server, p *mqttclient.Properties) string {
+	var expiry uint32
+	if cp := srv.ConnectProperties; cp != nil && cp.SessionExpiryIntervalFlag {
+		expiry = cp.SessionExpiryInterval
+	}
+	return effective("session_expiry", expiry, p.SessionExpiryInterval, p.SessionExpiryIntervalFlag) +
+		effective("keepalive", uint32(srv.KeepAlive), uint32(p.ServerKeepAlive), p.ServerKeepAliveFlag)
+}
+
+// effective formats one value for Negotiated.
+func effective(name string, requested, server uint32, sent bool) string {
+	if !sent {
+		return fmt.Sprintf(" %s=%d (requested, accepted)", name, requested)
+	}
+	return fmt.Sprintf(" %s=%d (server, requested %d)", name, server, requested)
 }
 
 var (
